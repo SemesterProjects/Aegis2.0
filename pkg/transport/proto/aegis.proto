@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package aegis.v1;
+
+option go_package = "github.com/aegis/aegis/pkg/transport/proto";
+
+message UEMEnvelope {
+  string schema = 1;
+  string event_id = 2;
+  string timestamp_utc = 3;
+  string agent_id = 4;
+  string tenant_id = 5;
+  string host_json = 6;
+  string event_type = 7;
+  string event_category = 8;
+  int32 severity_score = 9;
+  bytes payload_json = 10;
+}
+
+message EventBatch {
+  repeated UEMEnvelope events = 1;
+}
+
+message Ack {
+  repeated string event_ids = 1;
+}
+
+service AegisTransport {
+  rpc StreamEvents(stream EventBatch) returns (stream Ack);
+}
