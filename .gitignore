@@ -3,3 +3,18 @@
 *.db-wal
 *.exe
 /bin/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# AEGIS runtime files
+*.lock
+health.json
+monitor_health.json
+*.log
+logs/
