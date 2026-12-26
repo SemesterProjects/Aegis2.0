@@ -10,8 +10,9 @@ Privacy guarantee: Never collects passwords or password hashes.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+import re
+import subprocess
+from datetime import UTC, datetime
 
 import psutil
 
@@ -19,6 +20,7 @@ from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.platforms.windows.powershell import run_powershell_json
 from aegis.monitoring.scanners.base import PermissionDeniedError
 from aegis.monitoring.scanners.user_accounts import (
+    AccountLockoutPolicy,
     ActiveSession,
     UserAccount,
     UserAccountsData,
@@ -114,15 +116,44 @@ class WindowsUserAccountProvider:
 
         enabled_count = sum(1 for a in accounts if a.enabled)
         admin_count = sum(1 for a in accounts if a.is_admin)
+        lockout_policy = self._collect_lockout_policy(warnings)
 
         return UserAccountsData(
             accounts=accounts,
             active_sessions=active_sessions,
+            lockout_policy=lockout_policy,
             total_accounts=len(accounts),
             enabled_accounts=enabled_count,
             admin_accounts=admin_count,
             warnings=warnings,
         )
+
+    def _collect_lockout_policy(self, warnings: list[str]) -> AccountLockoutPolicy | None:
+        try:
+            proc = subprocess.run(
+                ["net", "accounts"],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            if proc.returncode != 0:
+                warnings.append("Account lockout policy unavailable")
+                return None
+            out = proc.stdout or ""
+            thresh_m = re.search(r"Lockout threshold:\s*(.+)", out, re.IGNORECASE)
+            dur_m = re.search(r"Lockout duration \(minutes\):\s*(.+)", out, re.IGNORECASE)
+            win_m = re.search(
+                r"Lockout observation window \(minutes\):\s*(.+)", out, re.IGNORECASE
+            )
+            return AccountLockoutPolicy(
+                threshold=thresh_m.group(1).strip() if thresh_m else "",
+                duration_minutes=dur_m.group(1).strip() if dur_m else "",
+                observation_window_minutes=win_m.group(1).strip() if win_m else "",
+            )
+        except Exception as exc:
+            warnings.append(f"Account lockout policy unavailable: {exc}")
+            return None
 
     def _collect_active_sessions(self, warnings: list[str]) -> list[ActiveSession]:
         sessions: list[ActiveSession] = []
@@ -131,7 +162,7 @@ class WindowsUserAccountProvider:
                 started = ""
                 if getattr(user, "started", None):
                     started = (
-                        datetime.fromtimestamp(user.started, tz=timezone.utc)
+                        datetime.fromtimestamp(user.started, tz=UTC)
                         .isoformat()
                         .replace("+00:00", "Z")
                     )

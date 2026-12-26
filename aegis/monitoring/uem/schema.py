@@ -5,16 +5,24 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.scanners.base import utc_now_iso
+from aegis.monitoring.uem.canonical import (
+    SCHEMA_URL,
+    CanonicalEventCategory,
+    CanonicalHost,
+    CanonicalUEMEnvelope,
+    UEMValidationError,
+    build_local_host,
+)
 from aegis.uem import Event as LegacyUEMEvent
 from aegis.uem import EventCategory, Host, new_event
 
-
-class UEMValidationError(ValueError):
-    """Raised when a normalized snapshot or event fails validation."""
+logger = get_logger("uem.schema")
 
 
 class RecordKind(str, Enum):
@@ -56,18 +64,68 @@ class InventorySnapshot:
             problems.append("source_module is required")
         if not self.timestamp:
             problems.append("timestamp is required")
+        else:
+            try:
+                datetime.fromisoformat(self.timestamp)
+            except ValueError:
+                problems.append("invalid timestamp")
         if not self.status:
             problems.append("status is required")
+        if self.schema_version != "1.0":
+            problems.append(f"unsupported schema_version: {self.schema_version!r}")
         if not isinstance(self.data, dict):
             problems.append("data must be a dict")
         if problems:
-            raise UEMValidationError("; ".join(problems))
+            msg = "; ".join(problems)
+            logger.warning("InventorySnapshot validation failed: %s", msg)
+            raise UEMValidationError(msg)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
+
+    def to_canonical_envelope(
+        self,
+        *,
+        agent_id: str = "aegis-local-agent",
+        tenant_id: str = "local-tenant",
+        host: CanonicalHost | None = None,
+    ) -> CanonicalUEMEnvelope:
+        """Convert this validated InventorySnapshot into a canonical PRD UEM v1.0 envelope."""
+        self.validate()
+        resolved_host = host or build_local_host(
+            hostname=self.hostname,
+            os_type=self.source_os,
+        )
+        severity = 25 if self.status in ("PARTIAL", "PERMISSION_DENIED") else (50 if self.status == "UNAVAILABLE" else 0)
+        payload = {
+            "record_kind": self.record_kind,
+            "snapshot_id": self.snapshot_id,
+            "run_id": self.run_id,
+            "source_module": self.source_module,
+            "status": self.status,
+            "duration_ms": self.duration_ms,
+            "warnings": list(self.warnings),
+            "error": self.error,
+            "reason_code": self.reason_code,
+            "data": dict(self.data),
+        }
+        return CanonicalUEMEnvelope.from_prd_dict(
+            {
+                "$schema": SCHEMA_URL,
+                "event_id": self.snapshot_id,
+                "timestamp_utc": self.timestamp,
+                "agent_id": agent_id,
+                "tenant_id": tenant_id,
+                "host": resolved_host.model_dump(mode="json"),
+                "event_type": self.snapshot_type,
+                "event_category": CanonicalEventCategory.BASELINE_INVENTORY.value,
+                "severity_score": severity,
+                "payload": payload,
+            }
+        )
 
     def to_uem_event(self, agent_id: str, tenant_id: str, host: Host) -> LegacyUEMEvent:
         """Bridge this snapshot to the existing Phase 1 aegis.uem.Event envelope."""
@@ -121,18 +179,62 @@ class MonitoringEvent:
             problems.append("source_module is required")
         if not self.timestamp:
             problems.append("timestamp is required")
+        else:
+            try:
+                datetime.fromisoformat(self.timestamp)
+            except ValueError:
+                problems.append("invalid timestamp")
         if self.severity_score < 0 or self.severity_score > 100:
             problems.append("severity_score must be between 0 and 100")
+        if self.schema_version != "1.0":
+            problems.append(f"unsupported schema_version: {self.schema_version!r}")
         if not isinstance(self.data, dict):
             problems.append("data must be a dict")
         if problems:
-            raise UEMValidationError("; ".join(problems))
+            msg = "; ".join(problems)
+            logger.warning("MonitoringEvent validation failed: %s", msg)
+            raise UEMValidationError(msg)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
+
+    def to_canonical_envelope(
+        self,
+        *,
+        agent_id: str = "aegis-local-agent",
+        tenant_id: str = "local-tenant",
+        host: CanonicalHost | None = None,
+        hostname: str = "",
+    ) -> CanonicalUEMEnvelope:
+        """Convert this validated MonitoringEvent into a canonical PRD UEM v1.0 envelope."""
+        self.validate()
+        resolved_host = host or build_local_host(
+            hostname=hostname or str(self.data.get("hostname") or ""),
+            os_type=self.source_os,
+        )
+        payload = {
+            "record_kind": self.record_kind,
+            "run_id": self.run_id,
+            "source_module": self.source_module,
+            "data": dict(self.data),
+        }
+        return CanonicalUEMEnvelope.from_prd_dict(
+            {
+                "$schema": SCHEMA_URL,
+                "event_id": self.event_id,
+                "timestamp_utc": self.timestamp,
+                "agent_id": agent_id,
+                "tenant_id": tenant_id,
+                "host": resolved_host.model_dump(mode="json"),
+                "event_type": self.event_type,
+                "event_category": CanonicalEventCategory.CONTINUOUS_TELEMETRY.value,
+                "severity_score": self.severity_score,
+                "payload": payload,
+            }
+        )
 
 
 @dataclass
@@ -145,6 +247,7 @@ class NormalizedBundle:
     timestamp: str
     snapshots: list[InventorySnapshot] = field(default_factory=list)
     events: list[MonitoringEvent] = field(default_factory=list)
+    canonical_events: list[CanonicalUEMEnvelope] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,4 +257,5 @@ class NormalizedBundle:
             "timestamp": self.timestamp,
             "snapshots": [s.to_dict() for s in self.snapshots],
             "events": [e.to_dict() for e in self.events],
+            "canonical_events": [c.to_prd_dict() for c in self.canonical_events],
         }

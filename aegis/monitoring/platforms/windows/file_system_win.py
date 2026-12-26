@@ -1,10 +1,9 @@
 """Windows adapter for Scanner 9: Allowlist-only File System Metadata Scanner.
 
-Default allowlisted Windows directories (never scans full disks or user documents):
+Default allowlisted OS/security directories (never scans full disks,
+C:\\Users\\Public, or personal user directories without explicit policy):
 - C:\\Windows\\Temp
 - C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup
-- %APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup
-- C:\\Users\\Public
 """
 
 from __future__ import annotations
@@ -14,8 +13,9 @@ import hashlib
 import json
 import os
 import stat
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
+from aegis.collector.entropy import shannon_entropy
 from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.platforms.windows.powershell import run_powershell_json
 from aegis.monitoring.scanners.file_system import (
@@ -32,31 +32,28 @@ _FILE_ATTRIBUTE_SYSTEM = 0x4
 
 
 def default_windows_allowed_dirs() -> list[str]:
-    """Return the default security-relevant, privacy-safe Windows directory allowlist."""
-    dirs = [
+    """Return the narrow default OS/security-only Windows directory allowlist."""
+    return [
         r"C:\Windows\Temp",
         r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup",
-        r"C:\Users\Public",
     ]
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        dirs.append(
-            os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
-        )
-    return dirs
 
 
-def _compute_sha256(path: str, max_bytes: int) -> str:
+def _compute_sha256_and_entropy(path: str, max_bytes: int) -> tuple[str, float | None]:
     try:
         if os.path.getsize(path) > max_bytes:
-            return ""
+            return "", None
         digest = hashlib.sha256()
+        sample = bytearray()
         with open(path, "rb") as handle:
             while chunk := handle.read(65536):
                 digest.update(chunk)
-        return digest.hexdigest()
+                if len(sample) < 65536:
+                    sample.extend(chunk[: 65536 - len(sample)])
+        entropy = round(shannon_entropy(bytes(sample)), 4) if sample else 0.0
+        return digest.hexdigest(), entropy
     except OSError:
-        return ""
+        return "", None
 
 
 def _batch_file_signatures(paths: list[str], warnings: list[str]) -> dict[str, tuple[str, str]]:
@@ -137,8 +134,8 @@ class WindowsFileSystemProvider:
             if not os.path.isdir(root_dir):
                 continue
 
-            def _onerror(err: OSError) -> None:
-                warnings.append(f"Directory access error in {root_dir}: {err}")
+            def _onerror(err: OSError, _root: str = root_dir) -> None:
+                warnings.append(f"Directory access error in {_root}: {err}")
 
             for current_root, _, filenames in os.walk(root_dir, onerror=_onerror):
                 if not is_path_in_allowlist(current_root, self.allowed_dirs):
@@ -159,17 +156,21 @@ class WindowsFileSystemProvider:
                     attrs = getattr(st, "st_file_attributes", 0)
                     is_hidden = bool(attrs & _FILE_ATTRIBUTE_HIDDEN)
                     is_system = bool(attrs & _FILE_ATTRIBUTE_SYSTEM)
-                    sha256 = _compute_sha256(full_path, self.max_hash_bytes) if is_exec else ""
+                    sha256, entropy_score = (
+                        _compute_sha256_and_entropy(full_path, self.max_hash_bytes)
+                        if is_exec
+                        else ("", None)
+                    )
                     if is_exec and len(sign_candidates) < 50:
                         sign_candidates.append(full_path)
 
                     created_utc = (
-                        datetime.fromtimestamp(st.st_ctime, tz=timezone.utc)
+                        datetime.fromtimestamp(st.st_ctime, tz=UTC)
                         .isoformat()
                         .replace("+00:00", "Z")
                     )
                     modified_utc = (
-                        datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+                        datetime.fromtimestamp(st.st_mtime, tz=UTC)
                         .isoformat()
                         .replace("+00:00", "Z")
                     )
@@ -182,6 +183,7 @@ class WindowsFileSystemProvider:
                             created_at_utc=created_utc,
                             modified_at_utc=modified_utc,
                             sha256=sha256,
+                            entropy_score=entropy_score,
                             is_executable_or_script=is_exec,
                             is_hidden=is_hidden,
                             is_system=is_system,

@@ -6,13 +6,15 @@ import hashlib
 import json
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.scanners.base import utc_now_iso
 from aegis.monitoring.scanners.manager import ScanRunReport
+from aegis.monitoring.storage.crypto import PayloadCipher
+from aegis.monitoring.uem.canonical import CanonicalUEMEnvelope
 from aegis.monitoring.uem.schema import (
     InventorySnapshot,
     MonitoringEvent,
@@ -347,11 +349,31 @@ def _compute_chain_hash(prev_hash: str, record_kind: str, record_id: str, payloa
 class SQLiteMonitoringStore:
     """Thread-safe SQLite store with transactions, retention, and SHA-256 hash chain."""
 
-    def __init__(self, database_path: str | Path) -> None:
+    def __init__(
+        self,
+        database_path: str | Path,
+        *,
+        cipher: PayloadCipher | None = None,
+    ) -> None:
         self._db_path = str(database_path)
+        self._cipher = cipher
         self._lock = threading.RLock()
         self._conn = self._open_connection()
         self._migrate()
+
+    def _enc(self, value: str) -> str:
+        return self._cipher.encrypt_text(value) if self._cipher is not None else value
+
+    def _dec(self, value: str) -> str:
+        if self._cipher is not None:
+            return self._cipher.decrypt_text(value)
+        if value.startswith("ENC:v1:"):
+            from aegis.monitoring.storage.crypto import EncryptionKeyError
+
+            raise EncryptionKeyError(
+                "database contains encrypted records but no encryption key/cipher was provided"
+            )
+        return value
 
     def _open_connection(self) -> sqlite3.Connection:
         Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -384,6 +406,15 @@ class SQLiteMonitoringStore:
                 self._conn.execute(
                     "ALTER TABLE evidence_chain ADD COLUMN pruned_at_utc TEXT"
                 )
+            for tbl in ("inventory_snapshots", "monitoring_events"):
+                tcols = {
+                    row["name"]
+                    for row in self._conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+                }
+                if "uem_envelope_json" not in tcols:
+                    self._conn.execute(
+                        f"ALTER TABLE {tbl} ADD COLUMN uem_envelope_json TEXT"
+                    )
             self._conn.commit()
 
     def _last_chain_hash(self) -> str:
@@ -473,16 +504,22 @@ class SQLiteMonitoringStore:
                         ),
                     )
 
+                canonical_by_id = {c.event_id: c for c in bundle.canonical_events}
+
                 for snap in bundle.snapshots:
-                    data_json = json.dumps(snap.data, sort_keys=True)
-                    warnings_json = json.dumps(snap.warnings)
+                    envelope = canonical_by_id.get(
+                        snap.snapshot_id
+                    ) or snap.to_canonical_envelope()
+                    envelope_json = self._enc(envelope.to_prd_json())
+                    data_json = self._enc(json.dumps(snap.data, sort_keys=True))
+                    warnings_json = self._enc(json.dumps(snap.warnings))
                     cur = self._conn.execute(
                         """
                         INSERT OR IGNORE INTO inventory_snapshots(
                             snapshot_id, run_id, snapshot_type, source_os, source_module,
                             hostname, timestamp_utc, status, duration_ms, warnings_json,
-                            error, reason_code, data_json, created_at_utc
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            error, reason_code, data_json, created_at_utc, uem_envelope_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             snap.snapshot_id,
@@ -499,6 +536,7 @@ class SQLiteMonitoringStore:
                             snap.reason_code,
                             data_json,
                             now,
+                            envelope_json,
                         ),
                     )
                     if cur.rowcount > 0:
@@ -517,13 +555,17 @@ class SQLiteMonitoringStore:
                         )
 
                 for evt in bundle.events:
-                    data_json = json.dumps(evt.data, sort_keys=True)
+                    envelope = canonical_by_id.get(
+                        evt.event_id
+                    ) or evt.to_canonical_envelope(hostname=bundle.hostname)
+                    envelope_json = self._enc(envelope.to_prd_json())
+                    data_json = self._enc(json.dumps(evt.data, sort_keys=True))
                     cur = self._conn.execute(
                         """
                         INSERT OR IGNORE INTO monitoring_events(
                             event_id, run_id, event_type, source_os, source_module,
-                            timestamp_utc, severity_score, data_json, created_at_utc
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            timestamp_utc, severity_score, data_json, created_at_utc, uem_envelope_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             evt.event_id,
@@ -535,6 +577,7 @@ class SQLiteMonitoringStore:
                             evt.severity_score,
                             data_json,
                             now,
+                            envelope_json,
                         ),
                     )
                     if cur.rowcount > 0:
@@ -604,10 +647,10 @@ class SQLiteMonitoringStore:
                 timestamp=row["timestamp_utc"],
                 status=row["status"],
                 duration_ms=float(row["duration_ms"]),
-                warnings=json.loads(row["warnings_json"]),
+                warnings=json.loads(self._dec(row["warnings_json"])),
                 error=row["error"],
                 reason_code=row["reason_code"],
-                data=json.loads(row["data_json"]),
+                data=json.loads(self._dec(row["data_json"])),
             )
             for row in rows
         ]
@@ -647,10 +690,64 @@ class SQLiteMonitoringStore:
                 source_module=row["source_module"],
                 timestamp=row["timestamp_utc"],
                 severity_score=int(row["severity_score"]),
-                data=json.loads(row["data_json"]),
+                data=json.loads(self._dec(row["data_json"])),
             )
             for row in rows
         ]
+
+    def get_canonical_events(self, *, limit: int = 100) -> list[CanonicalUEMEnvelope]:
+        """Return validated canonical PRD UEM envelopes (reconstructing legacy rows safely)."""
+        if limit <= 0:
+            raise ValueError("limit must be greater than zero")
+        envelopes: list[CanonicalUEMEnvelope] = []
+        with self._lock:
+            snap_rows = self._conn.execute(
+                "SELECT * FROM inventory_snapshots ORDER BY sequence DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            for row in snap_rows:
+                raw_env = row["uem_envelope_json"] if "uem_envelope_json" in row.keys() else None  # noqa: SIM118
+                if raw_env:
+                    envelopes.append(CanonicalUEMEnvelope.from_prd_dict(json.loads(self._dec(raw_env))))
+                else:
+                    snap = InventorySnapshot(
+                        snapshot_id=row["snapshot_id"],
+                        run_id=row["run_id"],
+                        snapshot_type=row["snapshot_type"],
+                        source_os=row["source_os"],
+                        source_module=row["source_module"],
+                        hostname=row["hostname"],
+                        timestamp=row["timestamp_utc"],
+                        status=row["status"],
+                        duration_ms=float(row["duration_ms"]),
+                        warnings=json.loads(self._dec(row["warnings_json"])),
+                        error=row["error"],
+                        reason_code=row["reason_code"],
+                        data=json.loads(self._dec(row["data_json"])),
+                    )
+                    envelopes.append(snap.to_canonical_envelope())
+
+            evt_rows = self._conn.execute(
+                "SELECT * FROM monitoring_events ORDER BY sequence DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            for row in evt_rows:
+                raw_env = row["uem_envelope_json"] if "uem_envelope_json" in row.keys() else None  # noqa: SIM118
+                if raw_env:
+                    envelopes.append(CanonicalUEMEnvelope.from_prd_dict(json.loads(self._dec(raw_env))))
+                else:
+                    evt = MonitoringEvent(
+                        event_id=row["event_id"],
+                        run_id=row["run_id"],
+                        event_type=row["event_type"],
+                        source_os=row["source_os"],
+                        source_module=row["source_module"],
+                        timestamp=row["timestamp_utc"],
+                        severity_score=int(row["severity_score"]),
+                        data=json.loads(self._dec(row["data_json"])),
+                    )
+                    envelopes.append(evt.to_canonical_envelope())
+        return envelopes
 
     def verify_integrity(self) -> tuple[bool, str]:
         """Verify the SHA-256 evidence hash chain and cross-check live payload hashes."""
@@ -676,7 +773,7 @@ class SQLiteMonitoringStore:
 
                 record_kind = row["record_kind"]
                 record_id = row["record_id"]
-                is_pruned = bool(row["pruned_at_utc"]) if "pruned_at_utc" in row.keys() else False
+                is_pruned = bool(row["pruned_at_utc"]) if "pruned_at_utc" in row.keys() else False  # noqa: SIM118
 
                 if record_kind == "INVENTORY_SNAPSHOT":
                     chained_snapshots.add(record_id)
@@ -695,7 +792,7 @@ class SQLiteMonitoringStore:
                                 snap["snapshot_type"],
                                 snap["timestamp_utc"],
                                 snap["status"],
-                                json.loads(snap["data_json"]),
+                                json.loads(self._dec(snap["data_json"])),
                             )
                         )
                         if actual_hash != row["payload_hash"]:
@@ -717,7 +814,7 @@ class SQLiteMonitoringStore:
                                 evt["event_type"],
                                 evt["timestamp_utc"],
                                 int(evt["severity_score"]),
-                                json.loads(evt["data_json"]),
+                                json.loads(self._dec(evt["data_json"])),
                             )
                         )
                         if actual_hash != row["payload_hash"]:
@@ -815,7 +912,7 @@ class SQLiteMonitoringStore:
         """Retention helper: delete snapshots/events older than `days` days and mark pruned evidence."""
         if days < 0:
             raise ValueError("days must be non-negative")
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat().replace(
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat().replace(
             "+00:00", "Z"
         )
         pruned_at = utc_now_iso()
@@ -868,17 +965,64 @@ class SQLiteMonitoringStore:
             "evidence_chain_entries": int(chain),
         }
 
+    def encrypt_existing_records(self) -> int:
+        """Encrypt any plaintext records in-place using the active cipher."""
+        if self._cipher is None:
+            raise ValueError("cipher is required to encrypt existing records")
+        updated = 0
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN")
+                for row in self._conn.execute(
+                    "SELECT snapshot_id, data_json, warnings_json, uem_envelope_json FROM inventory_snapshots"
+                ).fetchall():
+                    d = self._cipher.rotate_text(row["data_json"])
+                    w = self._cipher.rotate_text(row["warnings_json"])
+                    e = (
+                        self._cipher.rotate_text(row["uem_envelope_json"])
+                        if row["uem_envelope_json"]
+                        else None
+                    )
+                    self._conn.execute(
+                        "UPDATE inventory_snapshots SET data_json=?, warnings_json=?, uem_envelope_json=? WHERE snapshot_id=?",
+                        (d, w, e, row["snapshot_id"]),
+                    )
+                    updated += 1
+                for row in self._conn.execute(
+                    "SELECT event_id, data_json, uem_envelope_json FROM monitoring_events"
+                ).fetchall():
+                    d = self._cipher.rotate_text(row["data_json"])
+                    e = (
+                        self._cipher.rotate_text(row["uem_envelope_json"])
+                        if row["uem_envelope_json"]
+                        else None
+                    )
+                    self._conn.execute(
+                        "UPDATE monitoring_events SET data_json=?, uem_envelope_json=? WHERE event_id=?",
+                        (d, e, row["event_id"]),
+                    )
+                    updated += 1
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return updated
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
 
-    def __enter__(self) -> SQLiteMonitoringStore:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
         self.close()
 
 
-def open_monitoring_store(database_path: str | Path) -> SQLiteMonitoringStore:
+def open_monitoring_store(
+    database_path: str | Path,
+    *,
+    cipher: PayloadCipher | None = None,
+) -> SQLiteMonitoringStore:
     """Open or initialize the SQLite monitoring store."""
-    return SQLiteMonitoringStore(database_path)
+    return SQLiteMonitoringStore(database_path, cipher=cipher)

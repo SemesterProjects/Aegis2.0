@@ -45,11 +45,21 @@ class ActiveSession:
 
 
 @dataclass
+class AccountLockoutPolicy:
+    """System-wide account lockout policy thresholds."""
+
+    threshold: str = ""
+    duration_minutes: str = ""
+    observation_window_minutes: str = ""
+
+
+@dataclass
 class UserAccountsData:
-    """Combined user account inventory and active session snapshot."""
+    """Combined user account inventory, lockout policy, and active session snapshot."""
 
     accounts: list[UserAccount] = field(default_factory=list)
     active_sessions: list[ActiveSession] = field(default_factory=list)
+    lockout_policy: AccountLockoutPolicy | None = None
     total_accounts: int = 0
     enabled_accounts: int = 0
     admin_accounts: int = 0

@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import psutil
 
@@ -165,7 +165,7 @@ class WindowsProcessProvider:
                 started_at = ""
                 if create_time:
                     started_at = (
-                        datetime.fromtimestamp(create_time, tz=timezone.utc)
+                        datetime.fromtimestamp(create_time, tz=UTC)
                         .isoformat()
                         .replace("+00:00", "Z")
                     )
@@ -238,9 +238,9 @@ class WindowsProcessProvider:
                     if proc_item.executable_path:
                         key = proc_item.executable_path.lower()
                         ck = path_to_cache_key.get(key, f"path:{key}")
-                        sig = self._signature_cache.get(ck)
-                        if sig is not None:
-                            proc_item.signature = sig
+                        cached_sig = self._signature_cache.get(ck)
+                        if cached_sig is not None:
+                            proc_item.signature = cached_sig
 
         hashed_count = sum(1 for p in processes if p.sha256)
         signed_count = sum(1 for p in processes if p.signature.status == "Valid")

@@ -29,7 +29,12 @@ class MinifilterProvider(Protocol):
 
 
 class MockProvider:
-    """In-memory mock ETW and Minifilter event stream provider."""
+    """DEVELOPMENT / TEST MOCK ONLY — In-memory mock ETW and Minifilter stream provider.
+
+    Live Windows ETW/Minifilter kernel hooks are NOT implemented in Python.
+    """
+
+    IS_MOCK = True
 
     def __init__(self, buffer: int = 0) -> None:
         self.processes: queue.Queue[ProcessEvent | None] = queue.Queue(maxsize=buffer)

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 from aegis.monitoring.scanners.base import PermissionDeniedError, ScanStatus
 from aegis.monitoring.scanners.network import (
+    DNSServerInfo,
+    DefaultGatewayInfo,
     ListeningPort,
     NetworkData,
     NetworkInterface,
@@ -67,6 +69,8 @@ def _sample_data(warnings: list[str] | None = None) -> NetworkData:
         tcp_connections=tcp,
         udp_endpoints=udp,
         listening_ports=listening,
+        dns_servers=[DNSServerInfo(interface="Ethernet", addresses=["8.8.8.8"])],
+        default_gateways=[DefaultGatewayInfo(interface="Ethernet", address="192.168.1.1")],
         total_interfaces=1,
         total_tcp_connections=2,
         total_udp_endpoints=1,
@@ -98,6 +102,8 @@ def test_network_scanner_ok_with_privacy_controls() -> None:
     assert result.data["tcp_connections"][0]["remote_address"] == "93.184.x.x"
     # Private IPs stay intact for local topology correlation
     assert result.data["tcp_connections"][1]["remote_address"] == "10.0.0.5"
+    assert result.data["dns_servers"][0]["addresses"] == ["8.8.8.8"]
+    assert result.data["default_gateways"][0]["address"] == "192.168.1.1"
 
     encoded = json.dumps(result.to_dict())
     decoded = json.loads(encoded)

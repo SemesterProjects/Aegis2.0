@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TextIO
+from typing import Self, TextIO
 
 if os.name == "nt":
     import msvcrt
@@ -33,13 +33,13 @@ class InstanceLock:
         if self._locked:
             return
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(self.lock_path, "a+", encoding="utf-8")
+        handle = open(self.lock_path, "a+", encoding="utf-8")  # noqa: SIM115 - lock held across methods
         try:
             handle.seek(0)
             if os.name == "nt":
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:  # pragma: no cover
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
         except OSError as exc:
             handle.close()
             raise InstanceAlreadyRunningError(
@@ -63,7 +63,7 @@ class InstanceLock:
             if os.name == "nt":
                 msvcrt.locking(self._handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:  # pragma: no cover
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
         except OSError:
             pass
         finally:
@@ -74,7 +74,7 @@ class InstanceLock:
             self._handle = None
             self._locked = False
 
-    def __enter__(self) -> InstanceLock:
+    def __enter__(self) -> Self:
         self.acquire()
         return self
 

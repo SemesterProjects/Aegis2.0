@@ -10,8 +10,6 @@ Queries only security-relevant Event IDs within a bounded lookback window
 
 from __future__ import annotations
 
-from typing import Any
-
 from aegis.agent import redact_sensitive_arguments
 from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.platforms.windows.powershell import run_powershell_json
@@ -21,18 +19,32 @@ logger = get_logger("windows.event_logs")
 
 
 class WindowsEventLogProvider:
-    """Collects filtered Windows Event Log records via Get-WinEvent."""
+    """Collects filtered Windows Event Log records via Get-WinEvent with data minimization.
+
+    By default (`include_raw_message=False`), unrestricted formatted event message
+    strings are NOT stored; only structured metadata (event_id, provider, log_name,
+    timestamp_utc, severity, record_id) is retained.
+    """
 
     source_os = "windows"
 
-    def __init__(self, lookback_hours: int = 24, max_events_per_log: int = 50) -> None:
+    def __init__(
+        self,
+        lookback_hours: int = 24,
+        max_events_per_log: int = 50,
+        *,
+        include_raw_message: bool = False,
+    ) -> None:
         self.lookback_hours = max(1, lookback_hours)
         self.max_events_per_log = max(1, max_events_per_log)
+        self.include_raw_message = include_raw_message
 
     def collect(self) -> EventLogsData:
+        include_msg_ps = "$true" if self.include_raw_message else "$false"
         script = f"""
 $since = (Get-Date).AddHours(-{self.lookback_hours})
 $maxPerLog = {self.max_events_per_log}
+$includeMsg = {include_msg_ps}
 $specs = @(
     @{{ LogName = 'Security'; Ids = @(4624,4625,4720,4722,4732,4672,4688,1102) }},
     @{{ LogName = 'System'; Ids = @(7045,6005,6006,6008,1074,104) }},
@@ -48,10 +60,14 @@ foreach ($spec in $specs) {{
     try {{
         $found = Get-WinEvent -FilterHashtable @{{ LogName = $log; ID = $spec.Ids; StartTime = $since }} -MaxEvents $maxPerLog -ErrorAction Stop
         foreach ($e in $found) {{
-            $msg = if ($e.Message) {{ ($e.Message -replace '\\s+', ' ').Trim() }} else {{ '' }}
-            if ($msg.Length -gt 400) {{ $msg = $msg.Substring(0, 400) + '...' }}
+            $msg = ''
+            if ($includeMsg -and $e.Message) {{
+                $msg = ($e.Message -replace '\\s+', ' ').Trim()
+                if ($msg.Length -gt 120) {{ $msg = $msg.Substring(0, 120) + '...' }}
+            }}
             $events += [PSCustomObject]@{{
                 event_id      = [int]$e.Id
+                record_id     = [int64]$e.RecordId
                 provider      = [string]$e.ProviderName
                 timestamp_utc = $e.TimeCreated.ToUniversalTime().ToString('o')
                 severity      = [string]$e.LevelDisplayName
@@ -86,7 +102,11 @@ foreach ($spec in $specs) {{
         for item in raw.get("events") or []:
             if not isinstance(item, dict):
                 continue
-            msg = redact_sensitive_arguments(str(item.get("message") or ""))
+            msg = (
+                redact_sensitive_arguments(str(item.get("message") or ""))
+                if self.include_raw_message
+                else ""
+            )
             events.append(
                 EventLogRecord(
                     event_id=int(item.get("event_id") or 0),
@@ -95,7 +115,12 @@ foreach ($spec in $specs) {{
                     severity=str(item.get("severity") or ""),
                     log_name=str(item.get("log_name") or ""),
                     message=msg,
-                    structured_data={"event_id": int(item.get("event_id") or 0)},
+                    structured_data={
+                        "event_id": int(item.get("event_id") or 0),
+                        "record_id": item.get("record_id"),
+                        "provider": str(item.get("provider") or ""),
+                        "log_name": str(item.get("log_name") or ""),
+                    },
                 )
             )
 

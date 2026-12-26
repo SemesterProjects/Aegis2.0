@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Protocol
 
@@ -52,11 +52,11 @@ def build_payload(
 ) -> dict[str, Any]:
     """Assemble a normalized scanner event payload dictionary."""
     if not isinstance(payload, dict):
-        raise ValueError("scanner payload must be a dict")
+        raise TypeError("scanner payload must be a dict")
     base: dict[str, Any] = {
         "status": status.value if isinstance(status, Enum) else status,
         "scanner": scanner_name,
-        "collected_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "collected_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
     if reason_code:
         base["reason_code"] = reason_code

@@ -7,6 +7,11 @@ import socket
 from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.scanners.base import ScanResult, ScanStatus, utc_now_iso
 from aegis.monitoring.scanners.manager import ScanRunReport
+from aegis.monitoring.uem.canonical import (
+    CanonicalHost,
+    CanonicalUEMEnvelope,
+    build_local_host,
+)
 from aegis.monitoring.uem.schema import (
     InventorySnapshot,
     MonitoringEvent,
@@ -33,6 +38,15 @@ SCANNER_TO_SNAPSHOT_TYPE: dict[str, str] = {
 
 class UEMNormalizer:
     """Transforms OS-independent ScanResult / ScanRunReport objects into UEM records."""
+
+    def __init__(
+        self,
+        *,
+        agent_id: str = "aegis-local-agent",
+        tenant_id: str = "local-tenant",
+    ) -> None:
+        self.agent_id = agent_id
+        self.tenant_id = tenant_id
 
     def normalize_result(
         self,
@@ -105,18 +119,17 @@ class UEMNormalizer:
                 evt.validate()
                 events.append(evt)
 
-        if result.scanner_name == "firewall_scanner":
-            if result.data.get("firewall_enabled") is False:
-                evt = MonitoringEvent(
-                    event_type="FIREWALL_DISABLED",
-                    source_os=result.source_os,
-                    source_module=result.scanner_name,
-                    severity_score=75,
-                    run_id=run_id,
-                    data={"firewall_enabled": False},
-                )
-                evt.validate()
-                events.append(evt)
+        if result.scanner_name == "firewall_scanner" and result.data.get("firewall_enabled") is False:
+            evt = MonitoringEvent(
+                event_type="FIREWALL_DISABLED",
+                source_os=result.source_os,
+                source_module=result.scanner_name,
+                severity_score=75,
+                run_id=run_id,
+                data={"firewall_enabled": False},
+            )
+            evt.validate()
+            events.append(evt)
 
         if result.scanner_name == "security_config_scanner":
             defender = result.data.get("defender") or {}
@@ -213,11 +226,34 @@ class UEMNormalizer:
         summary_event.validate()
         events.append(summary_event)
 
+        host_obj: CanonicalHost = build_local_host(
+            hostname=resolved_host,
+            os_type=report.source_os,
+        )
+        canonical_events: list[CanonicalUEMEnvelope] = [
+            snap.to_canonical_envelope(
+                agent_id=self.agent_id,
+                tenant_id=self.tenant_id,
+                host=host_obj,
+            )
+            for snap in snapshots
+        ]
+        canonical_events.extend(
+            evt.to_canonical_envelope(
+                agent_id=self.agent_id,
+                tenant_id=self.tenant_id,
+                host=host_obj,
+                hostname=resolved_host,
+            )
+            for evt in events
+        )
+
         logger.info(
-            "Normalized run %s into %d snapshot(s) and %d event(s)",
+            "Normalized run %s into %d snapshot(s), %d event(s), %d canonical UEM envelope(s)",
             report.run_id,
             len(snapshots),
             len(events),
+            len(canonical_events),
         )
         return NormalizedBundle(
             run_id=report.run_id,
@@ -226,4 +262,5 @@ class UEMNormalizer:
             timestamp=report.completed_at or utc_now_iso(),
             snapshots=snapshots,
             events=events,
+            canonical_events=canonical_events,
         )

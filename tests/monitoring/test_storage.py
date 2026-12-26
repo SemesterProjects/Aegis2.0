@@ -244,6 +244,66 @@ def test_sqlite_store_prune_older_than_preserves_chain(tmp_path: Path) -> None:
         assert ok is True
 
 
+def test_sqlite_persists_canonical_envelopes_and_migrates_legacy_db(tmp_path: Path) -> None:
+    import json
+    import uuid
+
+    db_path = tmp_path / "legacy_migrate.db"
+    # Create a pre-migration legacy schema without uem_envelope_json
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE scan_runs (
+            run_id TEXT PRIMARY KEY, source_os TEXT, hostname TEXT,
+            started_at TEXT, completed_at TEXT, duration_ms REAL,
+            overall_status TEXT, summary_json TEXT, created_at_utc TEXT
+        );
+        CREATE TABLE inventory_snapshots (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_id TEXT UNIQUE,
+            run_id TEXT, snapshot_type TEXT, source_os TEXT, source_module TEXT,
+            hostname TEXT, timestamp_utc TEXT, status TEXT, duration_ms REAL,
+            warnings_json TEXT, error TEXT, reason_code TEXT, data_json TEXT, created_at_utc TEXT
+        );
+        CREATE TABLE monitoring_events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE,
+            run_id TEXT, event_type TEXT, source_os TEXT, source_module TEXT,
+            timestamp_utc TEXT, severity_score INTEGER, data_json TEXT, created_at_utc TEXT
+        );
+        CREATE TABLE evidence_chain (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, record_kind TEXT,
+            record_id TEXT UNIQUE, payload_hash TEXT, prev_hash TEXT,
+            chain_hash TEXT, created_at_utc TEXT
+        );
+        """
+    )
+    snap_id = str(uuid.uuid4())
+    evt_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO scan_runs VALUES ('r-old','windows','OLD-PC','2026-01-01T00:00:00Z','2026-01-01T00:00:01Z',1.0,'OK','{}','2026-01-01T00:00:01Z')"
+    )
+    conn.execute(
+        "INSERT INTO inventory_snapshots(snapshot_id,run_id,snapshot_type,source_os,source_module,hostname,timestamp_utc,status,duration_ms,warnings_json,error,reason_code,data_json,created_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (snap_id, 'r-old', 'SYSTEM_POSTURE', 'windows', 'system_info_scanner', 'OLD-PC', '2026-01-01T00:00:00Z', 'OK', 1.0, '[]', None, None, '{"hostname":"OLD-PC"}', '2026-01-01T00:00:01Z'),
+    )
+    conn.execute(
+        "INSERT INTO monitoring_events(event_id,run_id,event_type,source_os,source_module,timestamp_utc,severity_score,data_json,created_at_utc) VALUES (?,?,?,?,?,?,?,?,?)",
+        (evt_id, 'r-old', 'SCAN_RUN_COMPLETED', 'windows', 'scanner_manager', '2026-01-01T00:00:01Z', 0, '{"hostname":"OLD-PC"}', '2026-01-01T00:00:01Z'),
+    )
+    conn.commit()
+    conn.close()
+
+    with open_monitoring_store(db_path) as store:
+        # Also save a new bundle after migration
+        new_report = _make_report("run-new-canonical")
+        new_bundle = UEMNormalizer().normalize_report(new_report)
+        store.save_bundle(new_bundle, report=new_report)
+
+        envelopes = store.get_canonical_events(limit=20)
+        assert len(envelopes) == 5  # 2 legacy reconstructed + 3 new persisted
+        for env in envelopes:
+            assert env.to_prd_dict()["$schema"] == "https://aegis.ai/schemas/uem/v1.0.json"
+
+
 def test_end_to_end_manager_to_uem_to_sqlite(tmp_path: Path) -> None:
     class Stub:
         def __init__(self, name: str) -> None:

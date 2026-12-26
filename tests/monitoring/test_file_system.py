@@ -64,3 +64,13 @@ def test_file_system_scanner_empty_and_errors(tmp_path: Path) -> None:
             raise PermissionDeniedError("FS", "Access is denied")
 
     assert FileSystemScanner(DeniedProvider()).scan().status == ScanStatus.PERMISSION_DENIED
+
+
+def test_default_windows_allowlist_excludes_users_public() -> None:
+    from aegis.monitoring.platforms.windows.file_system_win import default_windows_allowed_dirs
+
+    defaults = default_windows_allowed_dirs()
+    lowered = [d.lower() for d in defaults]
+    assert all("users\\public" not in d for d in lowered)
+    assert all("appdata" not in d for d in lowered)
+    assert r"c:\windows\temp" in lowered

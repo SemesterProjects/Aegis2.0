@@ -42,6 +42,7 @@ class FileMetadata:
     created_at_utc: str = ""
     modified_at_utc: str = ""
     sha256: str = ""
+    entropy_score: float | None = None
     is_executable_or_script: bool = False
     is_hidden: bool = False
     is_system: bool = False

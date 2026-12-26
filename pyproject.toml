@@ -4,11 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis"
-version = "0.1.0"
-description = "AEGIS enterprise endpoint security platform (Shield telemetry foundation)"
+version = "0.2.0"
+description = "AEGIS enterprise endpoint security platform (Python user-mode Shield agent)"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "psutil>=5.9",
+    "pydantic>=2.0",
+    "cryptography>=42.0",
+]
 
 [project.optional-dependencies]
 windows-service = [
@@ -20,13 +24,32 @@ grpc = [
 ]
 dev = [
     "pytest>=8.0",
+    "ruff>=0.4",
+    "mypy>=1.10",
 ]
 
 [project.scripts]
 aegis = "aegis.__main__:main"
+aegis-monitor = "aegis.monitoring.__main__:main"
+aegis-continuous = "aegis.monitoring.continuous.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["aegis*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+exclude = ["aegis/transport/proto/*_pb2*.py"]
+
+[tool.ruff.lint]
+# Intentional broad catches (BLE001) are used at scanner/service/transport
+# resilience boundaries so one failing module never crashes endpoint monitoring.
+ignore = ["BLE001", "S110"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+exclude = "aegis/transport/proto/.*_pb2.*\\.py$"

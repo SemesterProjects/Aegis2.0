@@ -149,8 +149,8 @@ def run_service_body(
             service.run_forever(stop_event=stop_event)
         logger.info("%s stopped cleanly", SERVICE_NAME)
         return 0
-    except Exception as exc:
-        logger.exception("%s crashed unexpectedly: %s", SERVICE_NAME, exc)
+    except Exception:
+        logger.exception("%s crashed unexpectedly", SERVICE_NAME)
         return 1
     finally:
         lock.release()

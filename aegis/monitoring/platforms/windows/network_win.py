@@ -12,7 +12,10 @@ import socket
 import psutil
 
 from aegis.monitoring.logging_config import get_logger
+from aegis.monitoring.platforms.windows.powershell import run_powershell_json
 from aegis.monitoring.scanners.network import (
+    DefaultGatewayInfo,
+    DNSServerInfo,
     ListeningPort,
     NetworkData,
     NetworkInterface,
@@ -21,6 +24,22 @@ from aegis.monitoring.scanners.network import (
 )
 
 logger = get_logger("windows.network")
+
+_DNS_GATEWAY_SCRIPT = r"""
+$dns = @(
+    Get-DnsClientServerAddress -AddressFamily IPv4,IPv6 -ErrorAction Stop |
+    Where-Object { $_.ServerAddresses -and $_.ServerAddresses.Count -gt 0 } |
+    ForEach-Object {
+        [PSCustomObject]@{ interface = [string]$_.InterfaceAlias; addresses = @($_.ServerAddresses) }
+    }
+)
+$gateways = @(
+    Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | ForEach-Object {
+        [PSCustomObject]@{ interface = [string]$_.InterfaceAlias; address = [string]$_.NextHop }
+    }
+)
+[PSCustomObject]@{ dns_servers = $dns; default_gateways = $gateways } | ConvertTo-Json -Depth 5 -Compress
+"""
 
 
 class WindowsNetworkProvider:
@@ -42,9 +61,8 @@ class WindowsNetworkProvider:
             for addr in addr_list:
                 if addr.family == link_family:
                     mac = str(addr.address or "")
-                elif addr.family in (socket.AF_INET, socket.AF_INET6):
-                    if addr.address:
-                        ips.append(str(addr.address))
+                elif addr.family in (socket.AF_INET, socket.AF_INET6) and addr.address:
+                    ips.append(str(addr.address))
             stat = stats_map.get(name)
             interfaces.append(
                 NetworkInterface(
@@ -114,11 +132,42 @@ class WindowsNetworkProvider:
             logger.warning("Socket enumeration unavailable: %s", exc)
             warnings.append(f"Socket enumeration unavailable: {exc}")
 
+        dns_servers: list[DNSServerInfo] = []
+        default_gateways: list[DefaultGatewayInfo] = []
+        try:
+            raw_net = run_powershell_json(
+                _DNS_GATEWAY_SCRIPT,
+                operation="Windows DNS and gateway query",
+                timeout=15.0,
+            )
+            if isinstance(raw_net, dict):
+                for item in raw_net.get("dns_servers") or []:
+                    if isinstance(item, dict):
+                        dns_servers.append(
+                            DNSServerInfo(
+                                interface=str(item.get("interface") or ""),
+                                addresses=[str(a) for a in (item.get("addresses") or []) if a],
+                            )
+                        )
+                for item in raw_net.get("default_gateways") or []:
+                    if isinstance(item, dict) and item.get("address"):
+                        default_gateways.append(
+                            DefaultGatewayInfo(
+                                interface=str(item.get("interface") or ""),
+                                address=str(item.get("address") or ""),
+                            )
+                        )
+        except Exception as exc:
+            logger.warning("DNS/gateway metadata unavailable: %s", exc)
+            warnings.append(f"DNS/gateway metadata unavailable: {exc}")
+
         return NetworkData(
             interfaces=interfaces,
             tcp_connections=tcp_connections,
             udp_endpoints=udp_endpoints,
             listening_ports=listening_ports,
+            dns_servers=dns_servers,
+            default_gateways=default_gateways,
             total_interfaces=len(interfaces),
             total_tcp_connections=len(tcp_connections),
             total_udp_endpoints=len(udp_endpoints),

@@ -127,3 +127,25 @@ def test_create_windows_manager_registers_all_12_scanners() -> None:
         "event_log_scanner",
         "installed_software_scanner",
     ]
+
+
+def test_manager_isolates_slow_scanner_timeout() -> None:
+    import time
+
+    class SlowScanner:
+        name = "slow_scanner"
+        source_os = "windows"
+
+        def scan(self) -> ScanResult:
+            time.sleep(0.5)
+            return StubScanner("slow_scanner").scan()
+
+    manager = ScannerManager(
+        [SlowScanner(), StubScanner("fast_scanner")],
+        scanner_timeout_seconds=0.05,
+    )
+    report = manager.run_all()
+    assert report.overall_status == "PARTIAL"
+    assert report.results[0].reason_code == "SCANNER_TIMEOUT"
+    assert report.results[0].status == ScanStatus.UNAVAILABLE
+    assert report.results[1].status == ScanStatus.OK

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import time
 import uuid
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
 from aegis.monitoring.logging_config import get_logger
@@ -70,13 +71,20 @@ def _compute_summary(results: list[ScanResult]) -> tuple[dict[str, int], str]:
 
 
 class ScannerManager:
-    """Executes all or selected scanners while isolating individual failures."""
+    """Executes all or selected scanners while isolating individual failures and timeouts."""
 
-    def __init__(self, scanners: Iterable[BaseScanner], source_os: str = "windows") -> None:
+    def __init__(
+        self,
+        scanners: Iterable[BaseScanner],
+        source_os: str = "windows",
+        *,
+        scanner_timeout_seconds: float | None = None,
+    ) -> None:
         self._scanners: dict[str, BaseScanner] = {}
         for scanner in scanners:
             self._scanners[scanner.name] = scanner
         self.source_os = source_os
+        self.scanner_timeout_seconds = scanner_timeout_seconds
 
     def list_scanners(self) -> list[str]:
         return list(self._scanners.keys())
@@ -85,6 +93,34 @@ class ScannerManager:
         started_at = utc_now_iso()
         start_perf = time.perf_counter()
         try:
+            if self.scanner_timeout_seconds is not None and self.scanner_timeout_seconds > 0:
+                pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix=f"scan-{scanner.name}",
+                )
+                future = pool.submit(scanner.scan)
+                try:
+                    result = future.result(timeout=self.scanner_timeout_seconds)
+                    pool.shutdown(wait=False)
+                    return result
+                except concurrent.futures.TimeoutError:
+                    pool.shutdown(wait=False)
+                    duration_ms = round((time.perf_counter() - start_perf) * 1000.0, 2)
+                    logger.warning(
+                        "Scanner %s timed out after %.2fs",
+                        scanner.name,
+                        self.scanner_timeout_seconds,
+                    )
+                    return ScanResult(
+                        scanner_name=scanner.name,
+                        source_os=getattr(scanner, "source_os", self.source_os),
+                        status=ScanStatus.UNAVAILABLE,
+                        started_at=started_at,
+                        completed_at=utc_now_iso(),
+                        duration_ms=duration_ms,
+                        error=f"Scanner timed out after {self.scanner_timeout_seconds}s",
+                        reason_code="SCANNER_TIMEOUT",
+                    )
             return scanner.scan()
         except Exception as exc:
             duration_ms = round((time.perf_counter() - start_perf) * 1000.0, 2)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import IntEnum
 from typing import Any, Protocol
 
@@ -129,8 +129,8 @@ class EventNormalizer:
     host: Host
 
     def normalize(self, event: RawEvent) -> Event:
-        ts = event.timestamp or datetime.now(timezone.utc)
-        ts_str = ts.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        ts = event.timestamp or datetime.now(UTC)
+        ts_str = ts.astimezone(UTC).isoformat().replace("+00:00", "Z")
         data = (
             event.payload.to_dict()
             if hasattr(event.payload, "to_dict")

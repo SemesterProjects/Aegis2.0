@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from aegis.monitoring.scanners.base import PermissionDeniedError, ScanStatus
 from aegis.monitoring.scanners.user_accounts import (
+    AccountLockoutPolicy,
     ActiveSession,
     UserAccount,
     UserAccountsData,
@@ -63,6 +64,11 @@ def _sample_data(warnings: list[str] | None = None) -> UserAccountsData:
     return UserAccountsData(
         accounts=accounts,
         active_sessions=sessions,
+        lockout_policy=AccountLockoutPolicy(
+            threshold="5",
+            duration_minutes="30",
+            observation_window_minutes="30",
+        ),
         total_accounts=len(accounts),
         enabled_accounts=1,
         admin_accounts=1,
@@ -82,6 +88,8 @@ def test_user_account_scanner_ok_and_no_passwords() -> None:
     assert result.data["admin_accounts"] == 1
     assert len(result.data["active_sessions"]) == 1
     assert result.data["accounts"][0]["is_admin"] is True
+    assert result.data["lockout_policy"]["threshold"] == "5"
+    assert result.data["lockout_policy"]["duration_minutes"] == "30"
 
     # Ensure JSON serializability and verify no password/hash keys leak
     encoded = json.dumps(result.to_dict())

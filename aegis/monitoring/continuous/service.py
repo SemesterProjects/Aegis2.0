@@ -9,6 +9,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from aegis.engine.engine import DualPathEngine
+from aegis.engine.fastpath import FastPath
+from aegis.engine.hitl import HITLCoordinator
+from aegis.engine.rules import RuleStore
 from aegis.monitoring.continuous.buffer import BufferedStoreWriter
 from aegis.monitoring.continuous.detector import ChangeDetector
 from aegis.monitoring.continuous.health import MonitorHealth, MonitorState, ResourceLimits
@@ -17,6 +21,7 @@ from aegis.monitoring.scanners.base import utc_now_iso
 from aegis.monitoring.scanners.manager import ScannerManager
 from aegis.monitoring.storage.interface import MonitoringStore
 from aegis.monitoring.uem.normalizer import UEMNormalizer
+from aegis.uem import Event as LegacyUEMEvent
 
 logger = get_logger("continuous.service")
 
@@ -63,12 +68,16 @@ class ContinuousMonitorService:
         *,
         normalizer: UEMNormalizer | None = None,
         detector: ChangeDetector | None = None,
+        engine: DualPathEngine | None = None,
+        hitl: HITLCoordinator | None = None,
     ) -> None:
         self.manager = manager
         self.store = store
         self.config = config or ContinuousMonitorConfig()
         self.normalizer = normalizer or UEMNormalizer()
         self.detector = detector or ChangeDetector()
+        self.engine = engine or DualPathEngine(FastPath(RuleStore()))
+        self.hitl = hitl
         self.writer = BufferedStoreWriter(store)
         self.health = MonitorHealth()
         self._stop_event = threading.Event()
@@ -107,6 +116,27 @@ class ContinuousMonitorService:
             for snap in bundle.snapshots:
                 change_events.extend(self.detector.detect(snap, run_id=report.run_id))
             bundle.events.extend(change_events)
+            for evt in change_events:
+                bundle.canonical_events.append(
+                    evt.to_canonical_envelope(
+                        agent_id=self.normalizer.agent_id,
+                        tenant_id=self.normalizer.tenant_id,
+                        hostname=bundle.hostname,
+                    )
+                )
+
+            # Route canonical telemetry events through DualPathEngine / HITL
+            for can_evt in bundle.canonical_events:
+                if can_evt.event_category.value == "CONTINUOUS_TELEMETRY":
+                    legacy_evt = LegacyUEMEvent.from_dict(can_evt.to_prd_dict())
+                    if self.hitl is not None:
+                        self.hitl.process_event(
+                            legacy_evt,
+                            run_id=report.run_id,
+                            evidence_ref=can_evt.event_id,
+                        )
+                    else:
+                        self.engine.process(legacy_evt)
 
             self.writer.submit(bundle, report=report)
 

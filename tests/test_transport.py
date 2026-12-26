@@ -59,3 +59,49 @@ def test_retry_backoff() -> None:
     )
     with pytest.raises(ConnectionError):
         client.send([_test_event("retry")])
+
+
+def test_real_grpc_streaming_ack_disconnect_and_fallback_close() -> None:
+    from concurrent import futures
+
+    import grpc
+
+    from aegis.transport.grpc import dial_insecure
+    from aegis.transport.proto import aegis_pb2, aegis_pb2_grpc
+
+    received_ids: list[str] = []
+
+    class _Servicer(aegis_pb2_grpc.AegisTransportServicer):
+        def StreamEvents(self, request_iterator, context):
+            for batch in request_iterator:
+                ids = [e.event_id for e in batch.events]
+                received_ids.extend(ids)
+                yield aegis_pb2.Ack(event_ids=ids)
+
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    aegis_pb2_grpc.add_AegisTransportServicer_to_server(_Servicer(), server)
+    port = server.add_insecure_port("127.0.0.1:0")
+    server.start()
+
+    ring = MemoryRing()
+    client = dial_insecure(f"127.0.0.1:{port}", timeout=5.0)
+    fallback = FallbackTransport(client, ring)
+    try:
+        evt1 = _test_event("real-grpc-1")
+        fallback.send([evt1])
+        assert evt1.event_id in received_ids
+        assert evt1.event_id in client.last_acked_ids
+        assert fallback.connected is True
+
+        # Stop server to simulate disconnect -> FallbackTransport buffers locally
+        server.stop(0).wait()
+        evt2 = _test_event("real-grpc-offline")
+        with pytest.raises(TimeoutError):
+            fallback.send([evt2])
+        assert fallback.connected is False
+        assert fallback.delivery_failures == 1
+        assert len(ring.pending(10)) == 1
+    finally:
+        fallback.start_reconnect(interval=0.05)
+        fallback.close(timeout=2.0)
+        assert fallback._reconnect_thread is None

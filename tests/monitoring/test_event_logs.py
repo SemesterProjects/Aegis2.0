@@ -65,3 +65,31 @@ def test_event_log_scanner_partial_empty_and_errors() -> None:
 
     err = EventLogScanner(FakeEventLogProvider(error=RuntimeError("EventLog service stopped"))).scan()
     assert err.status == ScanStatus.UNAVAILABLE
+
+
+def test_windows_event_log_provider_minimizes_messages_by_default(monkeypatch) -> None:
+    from aegis.monitoring.platforms.windows import event_logs_win
+
+    monkeypatch.setattr(
+        event_logs_win,
+        "run_powershell_json",
+        lambda *a, **kw: {
+            "logs_queried": ["System"],
+            "events": [
+                {
+                    "event_id": 7045,
+                    "record_id": 101,
+                    "provider": "Service Control Manager",
+                    "timestamp_utc": "2026-12-26T00:00:00Z",
+                    "severity": "Information",
+                    "log_name": "System",
+                    "message": "Should be omitted by default",
+                }
+            ],
+            "warnings": [],
+        },
+    )
+    data = event_logs_win.WindowsEventLogProvider(include_raw_message=False).collect()
+    assert data.total_events == 1
+    assert data.events[0].message == ""
+    assert data.events[0].structured_data["record_id"] == 101

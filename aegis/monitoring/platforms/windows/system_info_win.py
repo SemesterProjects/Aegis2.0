@@ -13,7 +13,7 @@ from __future__ import annotations
 import platform
 import socket
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import psutil
@@ -86,7 +86,7 @@ class WindowsSystemInfoProvider:
 
         # 2. Boot time and uptime
         boot_epoch = psutil.boot_time()
-        boot_dt = datetime.fromtimestamp(boot_epoch, tz=timezone.utc)
+        boot_dt = datetime.fromtimestamp(boot_epoch, tz=UTC)
         uptime_seconds = max(0, int(time.time() - boot_epoch))
         boot = BootInfo(
             boot_time_utc=boot_dt.isoformat().replace("+00:00", "Z"),

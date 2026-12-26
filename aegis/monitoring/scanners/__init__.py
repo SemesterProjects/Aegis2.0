@@ -96,8 +96,8 @@ from aegis.monitoring.scanners.user_accounts import (
     ActiveSession,
     UserAccount,
     UserAccountProvider,
-    UserAccountsData,
     UserAccountScanner,
+    UserAccountsData,
 )
 
 __all__ = [

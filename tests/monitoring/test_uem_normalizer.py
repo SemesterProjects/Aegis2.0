@@ -9,6 +9,9 @@ import pytest
 from aegis.monitoring.scanners.base import ScanResult, ScanStatus, utc_now_iso
 from aegis.monitoring.scanners.manager import ScanRunReport
 from aegis.monitoring.uem import (
+    SCHEMA_URL,
+    CanonicalEventCategory,
+    CanonicalUEMEnvelope,
     InventorySnapshot,
     MonitoringEvent,
     RecordKind,
@@ -151,3 +154,54 @@ def test_normalize_phase2_scanners_and_derived_events() -> None:
         "EVENT_LOG_CLEARED",
         "SCAN_RUN_COMPLETED",
     }.issubset(evt_types)
+    # Canonical envelopes produced for every snapshot + every event
+    assert len(bundle.canonical_events) == len(bundle.snapshots) + len(bundle.events)
+    assert any(
+        c.event_category == CanonicalEventCategory.BASELINE_INVENTORY
+        for c in bundle.canonical_events
+    )
+    assert any(
+        c.event_category == CanonicalEventCategory.CONTINUOUS_TELEMETRY
+        for c in bundle.canonical_events
+    )
+
+
+def test_canonical_uem_envelope_validation_and_schema_version() -> None:
+    snap = InventorySnapshot(
+        snapshot_type="SYSTEM_POSTURE",
+        source_os="windows",
+        source_module="system_info_scanner",
+        status="OK",
+        hostname="AEGIS-PC",
+        data={"hostname": "AEGIS-PC"},
+    )
+    env = snap.to_canonical_envelope(agent_id="agt-1", tenant_id="ten-1")
+    prd_dict = env.to_prd_dict()
+    assert prd_dict["$schema"] == SCHEMA_URL
+    assert prd_dict["agent_id"] == "agt-1"
+    assert prd_dict["tenant_id"] == "ten-1"
+    assert prd_dict["host"]["hostname"] == "AEGIS-PC"
+    assert prd_dict["event_category"] == "BASELINE_INVENTORY"
+
+    # Reject unsupported schema version
+    bad_dict = dict(prd_dict)
+    bad_dict["$schema"] = "https://aegis.ai/schemas/uem/v99.0.json"
+    with pytest.raises(UEMValidationError):
+        CanonicalUEMEnvelope.from_prd_dict(bad_dict)
+
+    # Reject missing required agent_id
+    missing_agent = dict(prd_dict)
+    missing_agent["agent_id"] = ""
+    with pytest.raises(UEMValidationError):
+        CanonicalUEMEnvelope.from_prd_dict(missing_agent)
+
+    # Reject bad snapshot schema_version
+    bad_snap = InventorySnapshot(
+        snapshot_type="SYSTEM_POSTURE",
+        source_os="windows",
+        source_module="system_info_scanner",
+        status="OK",
+        schema_version="2.0",
+    )
+    with pytest.raises(UEMValidationError):
+        bad_snap.validate()

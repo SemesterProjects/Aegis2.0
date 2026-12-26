@@ -8,7 +8,9 @@ from aegis.uem import Event
 
 
 class MockKafka:
-    """Thread-safe in-memory Kafka producer mock."""
+    """DEVELOPMENT / TEST MOCK ONLY — Thread-safe in-memory Kafka producer mock."""
+
+    IS_MOCK = True
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -24,7 +26,9 @@ class MockKafka:
 
 
 class MockClickHouse:
-    """Thread-safe in-memory ClickHouse store mock."""
+    """DEVELOPMENT / TEST MOCK ONLY — Thread-safe in-memory ClickHouse store mock."""
+
+    IS_MOCK = True
 
     def __init__(self) -> None:
         self._lock = threading.RLock()

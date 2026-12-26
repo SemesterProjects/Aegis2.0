@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Self
 
 from aegis.uem import Event
 
@@ -41,8 +42,9 @@ class RingBuffer:
     def append(self, event: Event) -> None:
         event.validate()
         encoded = event.to_json()
-        ts = event.timestamp_utc.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        assert event.timestamp_utc is not None
+        ts = event.timestamp_utc.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        created_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         with self._lock:
             try:
                 self._conn.execute(
@@ -100,7 +102,7 @@ class RingBuffer:
         with self._lock:
             self._conn.close()
 
-    def __enter__(self) -> RingBuffer:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:

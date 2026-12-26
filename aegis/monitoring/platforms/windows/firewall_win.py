@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from aegis.monitoring.logging_config import get_logger
 from aegis.monitoring.platforms.windows.powershell import run_powershell_json
 from aegis.monitoring.scanners.firewall import (

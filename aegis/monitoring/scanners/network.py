@@ -85,13 +85,27 @@ class ListeningPort:
 
 
 @dataclass
+class DNSServerInfo:
+    interface: str = ""
+    addresses: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DefaultGatewayInfo:
+    interface: str = ""
+    address: str = ""
+
+
+@dataclass
 class NetworkData:
-    """Snapshot of network interfaces, active sockets, and listening ports."""
+    """Snapshot of network interfaces, sockets, listening ports, DNS, and gateways."""
 
     interfaces: list[NetworkInterface] = field(default_factory=list)
     tcp_connections: list[TCPConnection] = field(default_factory=list)
     udp_endpoints: list[UDPEndpoint] = field(default_factory=list)
     listening_ports: list[ListeningPort] = field(default_factory=list)
+    dns_servers: list[DNSServerInfo] = field(default_factory=list)
+    default_gateways: list[DefaultGatewayInfo] = field(default_factory=list)
     total_interfaces: int = 0
     total_tcp_connections: int = 0
     total_udp_endpoints: int = 0
