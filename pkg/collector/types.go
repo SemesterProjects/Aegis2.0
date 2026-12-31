@@ -26,15 +26,22 @@ type RawEvent struct {
 }
 
 type ProcessEvent struct {
-	Action             string `json:"action"`
-	PID                uint32 `json:"pid"`
-	PPID               uint32 `json:"ppid"`
-	Name               string `json:"name"`
-	Path               string `json:"path"`
-	CommandLine        string `json:"command_line"`
-	User               string `json:"user"`
-	SHA256             string `json:"sha256"`
-	InjectionIndicator bool   `json:"injection_indicator"`
+	Action             string           `json:"action"`
+	PID                uint32           `json:"pid"`
+	PPID               uint32           `json:"ppid"`
+	Name               string           `json:"name"`
+	Path               string           `json:"path"`
+	CommandLine        string           `json:"command_line"`
+	User               string           `json:"user"`
+	SHA256             string           `json:"sha256"`
+	ParentProcess      *ProcessIdentity `json:"parent_process,omitempty"`
+	InjectionIndicator bool             `json:"injection_indicator"`
+}
+
+type ProcessIdentity struct {
+	PID  uint32 `json:"pid"`
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 type FileEvent struct {

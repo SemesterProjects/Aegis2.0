@@ -6,7 +6,7 @@ import (
 )
 
 var sensitiveArgumentPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(--?(?:password|passwd|pwd|pass|token|api[-_]?key|secret|client[-_]?secret|private[-_]?key|credential|auth)(?:=|\s+))("[^"]*"|'[^']*'|\S+)`),
+	regexp.MustCompile(`(?i)((?:--?|/)(?:password|passwd|pwd|pass|p|token|api[-_]?key|secret|client[-_]?secret|private[-_]?key|credential|auth)(?:=|:|\s+))("[^"]*"|'[^']*'|\S+)`),
 }
 
 const redacted = "[REDACTED]"

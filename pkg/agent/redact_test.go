@@ -12,6 +12,8 @@ func TestRedactSensitiveArguments(t *testing.T) {
 		{"space", `tool.exe -token "secret value" --name worker`, `tool.exe -token [REDACTED] --name worker`},
 		{"api key", `tool.exe --api-key abc123`, `tool.exe --api-key [REDACTED]`},
 		{"private key", `tool.exe --private-key=topsecret --mode safe`, `tool.exe --private-key=[REDACTED] --mode safe`},
+		{"windows slash colon", `tool.exe /password:secret /mode:safe`, `tool.exe /password:[REDACTED] /mode:safe`},
+		{"short password option", `tool.exe -p "secret value"`, `tool.exe -p [REDACTED]`},
 		{"nothing sensitive", `tool.exe --config safe.json`, `tool.exe --config safe.json`},
 	}
 

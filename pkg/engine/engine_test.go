@@ -55,7 +55,10 @@ func TestFastPathLineageAndCanary(t *testing.T) {
 	)
 	fast := NewFastPath(store)
 
-	lineage := testEvent(t, map[string]any{"name": "powershell.exe", "parent": "winword.exe"})
+	lineage := testEvent(t, map[string]any{
+		"name":           "powershell.exe",
+		"parent_process": map[string]any{"name": "winword.exe"},
+	})
 	if alerts := fast.Evaluate(lineage); len(alerts) != 1 {
 		t.Fatalf("lineage alerts = %#v", alerts)
 	}
@@ -63,6 +66,14 @@ func TestFastPathLineageAndCanary(t *testing.T) {
 	canary := testEvent(t, raw)
 	if alerts := fast.Evaluate(canary); len(alerts) != 1 {
 		t.Fatalf("canary alerts = %#v", alerts)
+	}
+
+	unrelated := testEvent(t, map[string]any{
+		"name":         "powershell.exe",
+		"command_line": "winword.exe /safe",
+	})
+	if alerts := fast.Evaluate(unrelated); len(alerts) != 0 {
+		t.Fatalf("unrelated lineage alerts = %#v, want none", alerts)
 	}
 }
 

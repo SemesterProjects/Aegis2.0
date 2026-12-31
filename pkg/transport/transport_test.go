@@ -2,11 +2,50 @@ package transport
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aegis/aegis/pkg/uem"
+	"google.golang.org/grpc"
 )
+
+func TestGRPCClientFailsExplicitlyUntilStreamingIsImplemented(t *testing.T) {
+	client := &GRPCClient{conn: &grpc.ClientConn{}}
+	if err := client.Send(context.Background(), []uem.Event{testEvent(t, "not-sent")}); err == nil {
+		t.Fatal("Send() returned nil without a generated UEM streaming client")
+	}
+}
+
+type testGRPCClient struct {
+	mu        sync.Mutex
+	connected bool
+	events    []uem.Event
+	onSend    func([]uem.Event) error
+}
+
+func (c *testGRPCClient) Send(_ context.Context, events []uem.Event) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.connected {
+		return fmt.Errorf("cloud transport disconnected")
+	}
+	if c.onSend != nil {
+		if err := c.onSend(events); err != nil {
+			return err
+		}
+	}
+	c.events = append(c.events, events...)
+	return nil
+}
+
+func (c *testGRPCClient) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connected = false
+	return nil
+}
 
 type memoryRing struct {
 	events    []uem.Event
@@ -52,8 +91,8 @@ func testEvent(t *testing.T, id string) uem.Event {
 
 func TestFallbackAndReconnectFlush(t *testing.T) {
 	ring := &memoryRing{delivered: make(map[string]bool)}
-	mock := &MockGRPCClient{Connected: false}
-	fallback := NewFallbackTransport(mock, ring)
+	client := &testGRPCClient{}
+	fallback := NewFallbackTransport(client, ring)
 	event := testEvent(t, "offline")
 
 	if err := fallback.Send(context.Background(), []uem.Event{event}); err == nil {
@@ -67,12 +106,12 @@ func TestFallbackAndReconnectFlush(t *testing.T) {
 		t.Fatalf("pending = %d, want 1", len(pending))
 	}
 
-	mock.Connected = true
+	client.connected = true
 	if err := fallback.Flush(context.Background()); err != nil {
 		t.Fatalf("Flush() error = %v", err)
 	}
-	if len(mock.Events) != 1 {
-		t.Fatalf("mock transmitted events = %d, want 1", len(mock.Events))
+	if len(client.events) != 1 {
+		t.Fatalf("test transport delivered events = %d, want 1", len(client.events))
 	}
 	pending, err = ring.Pending(context.Background(), 100)
 	if err != nil {
@@ -84,8 +123,8 @@ func TestFallbackAndReconnectFlush(t *testing.T) {
 }
 
 func TestRetryBackoff(t *testing.T) {
-	mock := &MockGRPCClient{Connected: false}
-	client := NewRetryingClient(mock, RetryConfig{
+	transport := &testGRPCClient{}
+	client := NewRetryingClient(transport, RetryConfig{
 		Initial:  time.Millisecond,
 		Max:      4 * time.Millisecond,
 		Attempts: 3,

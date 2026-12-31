@@ -67,9 +67,38 @@ func mustJSON(value any) []byte {
 }
 
 func hasSuspiciousLineage(payload map[string]any, parentName, childName string) bool {
-	text := strings.ToLower(string(mustJSON(payload)))
-	return strings.Contains(text, strings.ToLower(parentName)) &&
-		strings.Contains(text, strings.ToLower(childName))
+	data, ok := payload["data"].(map[string]any)
+	if ok {
+		payload = data
+	}
+
+	process := payload
+	if nested, ok := payload["process"].(map[string]any); ok {
+		process = nested
+	}
+	child := stringField(process, "name")
+
+	parent := ""
+	if nested, ok := payload["parent_process"].(map[string]any); ok {
+		parent = stringField(nested, "name")
+	}
+	if parent == "" {
+		if nested, ok := process["parent_process"].(map[string]any); ok {
+			parent = stringField(nested, "name")
+		}
+	}
+	if parent == "" {
+		parent = stringField(payload, "parent_name")
+	}
+
+	return parent != "" && child != "" &&
+		strings.EqualFold(strings.TrimSpace(parent), strings.TrimSpace(parentName)) &&
+		strings.EqualFold(strings.TrimSpace(child), strings.TrimSpace(childName))
+}
+
+func stringField(payload map[string]any, key string) string {
+	value, _ := payload[key].(string)
+	return value
 }
 
 func isCanaryModification(payload map[string]any, canaryPath string) bool {

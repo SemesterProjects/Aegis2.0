@@ -1,0 +1,455 @@
+AEGIS SHIELD MONITORING DEVELOPMENT PLAN
+Version: 1.0
+Status: Production implementation in progress: Windows ETW process and scoped native file sources exist; release gates remain open
+Scope: Shield endpoint monitoring only
+
+1. PURPOSE AND AUTHORITY
+
+This file consolidates the monitoring requirements from prd.pdf, the existing
+repository baseline, and the agreed language and architecture direction. Use it
+as the development reference for Shield monitoring work. It does not authorize
+work on Forge, deployment of real containment, or production claims for mock
+telemetry sources.
+
+When a change conflicts with this plan or the PRD, stop and resolve the conflict
+before coding. Update this file when product scope or an architecture decision
+changes; do not silently redefine requirements in implementation or tests.
+
+Grounding sources:
+- prd.pdf, sections 1-6 and the appended UEM contract and collection-flow
+  material.
+- The repository's Go baseline on master, commit 9bd4528434230a5b88555a2434735609dee36d8c.
+- Windows and cross-platform collector, UEM, engine, transport, and storage
+  interfaces already present in pkg/.
+
+2. PRODUCT SCOPE
+
+AEGIS has two product surfaces, Forge and Shield. This plan covers Shield only:
+
+- Read-only baseline system inventory and security posture.
+- Continuous host telemetry collection, normalization, local detection,
+  evidence preservation, investigation, and policy-governed response.
+- Offline local buffering and asynchronous cloud/backend delivery.
+- Windows is the first implementation platform. Linux and macOS are later
+  platform-adapter milestones.
+
+Forge source scanning, SAST/DAST, vulnerability remediation, the general
+product dashboard, production cloud deployment, and autonomous destructive
+remediation are out of scope unless separately approved. Shield's authenticated
+operator interface for HITL approval is required in the later HITL slice.
+
+3. PRD REQUIREMENTS TO PRESERVE
+
+3.1 Dual-path processing
+
+- Fast Path: local, synchronous, deterministic evaluation for high-confidence
+  threats. The PRD target is under 1 ms for the local rule decision. Do not
+  include network calls, model calls, filesystem-wide hashing, or blocking
+  storage in this decision path.
+- Slow Path: asynchronous event delivery and correlation for behavioral
+  analysis, cloud analytics, and HITL workflows. It must not block host
+  execution or the collector callback.
+- A local alert is not OS-level prevention. Only a supported native
+  interception mechanism may claim to block an operation.
+
+3.2 Monitoring coverage
+
+Implement and test these five telemetry pillars:
+
+1. Process execution: start/termination, PID/PPID lineage, image identity,
+   redacted command line, user context, hashes/signature where available, and
+   injection/thread indicators only when a supported source provides them.
+2. File operations: create/modify/delete metadata, scoped entropy analysis,
+   mutation velocity, and explicitly configured canary events.
+3. Network: connection direction/state, local/remote endpoint metadata,
+   process association, and DNS metadata.
+4. Registry and persistence: configured auto-run/service/driver persistence
+   changes and relevant process context.
+5. Authentication and privilege: logon/logoff, privilege changes, and
+   token-related events only where the operating system exposes reliable data.
+
+Also retain the six baseline inventory groups: system profile; users and
+privileges; process inventory; services and autostart; network posture; and
+security controls.
+
+3.3 UEM contract
+
+Every event crossing a collector boundary must be normalized to the UEM v1.0
+envelope before detection, persistence, or transport. Preserve the PRD fields:
+
+- $schema, UUID event_id, UTC timestamp, agent_id, tenant_id, and host.
+- event_type, BASELINE_INVENTORY or CONTINUOUS_TELEMETRY category,
+  severity_score in [0, 100], and a structured payload.
+
+Keep OS-specific collection types behind adapters. Do not let detection rules
+depend on OS-native payload formats. Validate envelopes at boundaries and
+maintain compatibility fixtures for serialized events.
+
+3.4 Privacy and collection boundaries
+
+- Never collect document/photo/video/email contents, keystrokes, clipboard,
+  screen/audio/video capture, browser history/cookies, passwords, password
+  hashes, private keys, or raw network packet payloads.
+- Collect structural metadata and hashes only when required for detection.
+- Redact secret-bearing command-line arguments before persistence or transport.
+- Scope file monitoring to OS/security paths and explicitly configured roots;
+  never recursively inspect user content by default.
+- Do not add raw-content fallbacks when a metadata source is unavailable.
+- Make collection scope, retention, and privilege requirements explicit.
+
+3.5 Safety and decision authority
+
+- Baseline scans and telemetry collection are read-only.
+- Detection and response are separate decisions. Alerts must retain evidence
+  and provenance; response requires an explicit policy decision.
+- High-confidence local actions may be enabled only by documented policy.
+  Medium-confidence or destructive actions require authenticated human
+  approval (HITL) unless an administrator has explicitly configured an
+  emergency policy.
+- Every response must be auditable and reversible where technically possible.
+  No automatic file deletion or host isolation is in the first vertical slice.
+- Ransomware recovery and state preservation are product requirements, but VSS
+  and kernel Copy-on-Write (CoW) rollback require a separately designed,
+  tested, and policy-authorized milestone. They are not part of the first
+  telemetry or response slice.
+
+4. IMPLEMENTATION LANGUAGE AND REPOSITORY STRATEGY
+
+- Production endpoint hot path and native sensor adapters target Rust, with
+  minimal, reviewed OS-specific native components where required by the
+  platform/toolchain.
+- Go remains appropriate for cloud/control-plane services. Existing Go
+  endpoint packages are not the live sensor path.
+- Python is for research, offline analysis, and test tooling; it is not the
+  production privileged endpoint runtime.
+- Do not merge or continue the Python migration as the production monitoring
+  foundation.
+- Do not perform a wholesale rewrite before validating each event contract and
+  behavior. Rust is the production endpoint runtime. Do not add live endpoint
+  sensors to the Go packages or connect them to host events. Keep shared UEM
+  fixtures language-neutral where cross-language interoperability is required.
+- Fake data sources, mock transports, and in-memory backends must not ship in
+  runtime packages or be described as working product features. Test doubles
+  belong only in test files.
+- Avoid maintaining two independent production implementations of the same
+  detection logic. Go remains for backend/control-plane functions after the
+  endpoint core migration.
+
+Development branch: feature/shield-monitoring-vnext, based on master at
+9bd4528434230a5b88555a2434735609dee36d8c. Keep the Python PR branch as a
+read-only reference; do not merge it into this development branch.
+
+5. TARGET ARCHITECTURE
+
+5.1 Platform sensor boundary
+
+Each OS adapter owns subscription, source-specific parsing, privilege/error
+reporting, and shutdown. It emits typed raw events with source, event time,
+provider health, and loss information. Collectors must stop cleanly on context
+cancellation and must not hide source failures.
+
+Initial Windows direction from the PRD:
+- ETW for process/thread, network, DNS, registry, and supported security events.
+- A Minifilter for high-velocity file operations and canary protection only
+  after driver design, signing, compatibility, and safety review.
+- MWTI or equivalent memory/injection telemetry only when legitimately
+  available and supported.
+- Windows event logs may supplement collection, but polling is not equivalent
+  to complete real-time coverage.
+
+Linux eBPF and macOS Endpoint Security Framework are later adapters. Do not
+claim cross-platform support because an interface is OS-agnostic.
+
+5.2 Local processing pipeline
+
+1. Receive provider events through bounded, nonblocking queues.
+2. Validate source data and attach collection/source-health metadata.
+3. Minimize and redact sensitive fields.
+4. Normalize to UEM.
+5. Evaluate deterministic Fast Path rules locally.
+6. Persist events and alert/evidence records to a bounded encrypted local
+   spool, with explicit delivery state and retention behavior.
+7. Enqueue eligible events to an asynchronous Slow Path; retry and flush
+   after connectivity returns.
+
+Sensor callbacks must not wait on cloud transport or long-running enrichment.
+Queue saturation, persistence errors, event loss, and permission failures must
+be surfaced through health state and logs; never silently classify them as
+benign or successful.
+
+The Rust Windows process source implements a real-time consumer for the
+Microsoft-Windows-Kernel-Process ETW provider, seeds parent identities from a
+Windows process snapshot, and uses a bounded nonblocking queue with observable
+loss counters. A scoped filesystem source now uses native OS notifications on
+Windows, Linux, and macOS. It samples at most 64 KiB in memory for entropy
+scoring, never serializes file contents, and reports that filesystem events
+cannot provide writer PID attribution. Roots and canaries are explicit
+configuration; no user-content directories are watched by default. The agent
+executable is excluded automatically, and configured log/output paths can be
+excluded to prevent self-monitoring. File events feed UEM and local
+canary/mutation alerts.
+
+The Windows endpoint now sends normalized telemetry to an asynchronous bounded
+spool worker instead of writing UEM JSON to stdout. Each event is AES-256-GCM
+encrypted with a random nonce and authenticated metadata; a random data key is
+protected with current-user DPAPI. Individual records are atomically written,
+flushed, size-bounded, integrity-checked on read, and retained until explicitly
+acknowledged. The current executable does not yet connect a transport to drain
+and acknowledge pending records; the hard 512 MiB runtime cap reports failure
+rather than evicting unacknowledged events, and the runtime exits on enqueue or
+persistence failure so the configured SCM recovery policy can restart it.
+Key rotation, operator recovery, delivery-state journaling, spool ACL
+validation, and crash/power-loss testing remain release gates.
+
+The executable now participates in the Windows Service Control Manager
+dispatcher, reports start/running/stop states, and handles stop/shutdown
+controls. Service registration and restart policy are external administrator
+operations; no installer is included. The service path has not been installed
+or exercised in an elevated session. Diagnostics are sent to the Windows
+Application event log when available, with stderr as a fallback.
+
+Windows ETW currently collects process events, selected TCP IPv4/IPv6 and UDP
+IPv4 events, selected DNS Client query events, and selected registry
+persistence paths. TCP established/closed direction may be UNKNOWN; UDP
+coverage is IPv4 only. Registry data values are never collected. A separate
+Security Event Log subscription parses a strict event/field allowlist for
+logon, logoff, and selected privilege events; it does not inspect raw XML
+beyond bounded in-memory parsing, verify audit-policy configuration, or claim
+token-manipulation visibility. The live process ETW smoke test previously
+received ACCESS_DENIED, and the current shell is still unelevated; none of
+these Windows event sources have been live-validated in an elevated service
+session. If ETW is unavailable, configured file roots allow explicit file-only
+operation, while authentication subscription errors are logged and the source
+is disabled.
+
+These are meaningful implementation increments, not production approval.
+Process user, SHA-256, signature, and injection fields remain unavailable;
+network attribution and coverage are provider-dependent; there is no inventory
+scanner, cloud delivery, persistent investigation/HITL workflow, or response.
+Linux/macOS currently support the native filesystem adapter only, not the
+other four telemetry pillars. Do not send live host telemetry to the
+unencrypted Go SQLite ring.
+
+5.3 Detection and investigation
+
+- Start with explainable deterministic rules and typed fields. Avoid substring
+  matching across serialized JSON where structured comparisons are possible.
+- Correlate events using stable host/process/user/time identifiers. Preserve
+  event provenance, rule version, evidence references, and confidence.
+- Ransomware detection combines operation bursts, rename/write behavior,
+  process lineage, canary activity, and optional metadata-only entropy. Entropy
+  alone is not a verdict; never read or upload document contents to calculate
+  it.
+- Slow Path enrichment and behavioral/graph analysis must be asynchronous and
+  must operate on privacy-minimized UEM events.
+- HITL decisions require authenticated operator identity, authorization, and an
+  audit record.
+
+5.4 Cloud and response boundaries
+
+- Cloud transport uses Protobuf over authenticated TLS 1.3 gRPC, bounded
+  batches, retries/backoff, and local offline buffering. The planned backend
+  path is Kafka ingestion, Flink or Rust/Go stream workers, ClickHouse hot/warm
+  analytics, and S3-compatible Parquet cold storage. Durable HITL workflows
+  use an explicit orchestration service; these services are later milestones,
+  not dependencies of local detection.
+- Kafka/ClickHouse adapters are not production until real implementations,
+  deployment configuration, authentication, durability, and integration tests
+  exist. In-memory mocks are test infrastructure only.
+- Implement policy-authorized, auditable recovery using VSS/CoW only after the
+  platform design proves safe rollback boundaries and handles partial failure.
+- Response actions are behind a policy interface. The first implementation
+  does not delete files, modify security controls, or claim kernel-level
+  prevention.
+
+6. CURRENT BASELINE AND FIRST DEFECT TO CLOSE
+
+The Go master baseline has UEM, typed collector models, Windows provider
+interfaces, FastPath rules, an asynchronous SlowPath, and a SQLite ring
+buffer. The Go collectors are not connected to live Windows providers.
+Test-only providers reside under `_test.go`; they are not product sources.
+
+The current baseline scanner has six provider-backed inventory groups; its
+Windows implementation invokes PowerShell/CIM and must remain read-only. Treat
+it as a starting implementation, not as proof of enterprise support across
+Windows versions or privilege levels.
+
+The Go pipeline changes preserve high-severity events and expose FastPath and
+persistence results, but that path is synchronous and uses an unencrypted
+SQLite ring. Do not connect it to live host telemetry.
+
+The new Rust endpoint has a real ETW process source, process snapshot lineage
+seed, command-line redaction, UEM serialization, and a deterministic
+Word-to-PowerShell alert. Unit tests and release compilation pass. The live
+ETW smoke test is present but the current shell received ACCESS_DENIED from
+StartTraceW; elevated Windows validation remains required.
+
+7. VERTICAL-SLICE ROADMAP
+
+Slice 1 - Live Windows process telemetry through local detection and evidence
+
+- Use the real Windows ETW process provider; do not use a runtime mock source.
+- Flow actual process start/termination events through redaction, UEM, and
+  structured FastPath lineage evaluation.
+- Preserve high-severity events; never drop them merely because they are
+  high-severity. Return a typed processing result including persistence status,
+  alerts, and errors.
+- Match parent/child lineage using typed process fields seeded from a Windows
+  process snapshot and maintained from ETW create/terminate events.
+- Make queue saturation, ETW buffer loss, decoding failures, and persistence
+  failures visible and recoverable.
+- The encrypted spool now exists and receives normalized events asynchronously.
+  The agent is still not approved for production deployment until transport
+  delivery/acknowledgement, backpressure recovery, spool key lifecycle, and
+  elevated live validation are complete.
+- No real process blocking or destructive response in this slice.
+
+Slice 2 - Protected local spool
+
+- Implemented for Windows: AES-256-GCM records, per-record random nonces,
+  DPAPI-protected per-account key, atomic record creation, bounded 512 MiB
+  storage, integrity rejection, pending-record reads, explicit acknowledgement,
+  asynchronous bounded enqueue, and persistence health counters.
+- Tests cover ciphertext-at-rest, reopen/decrypt, tamper rejection, capacity,
+  acknowledgement, and clean writer shutdown.
+- Remaining: transport-driven acknowledgement/reconnect, key rotation and
+  recovery procedures, ACL/tamper availability controls, crash/power-loss
+  testing, and production retention policy. A full spool rejects new records
+  and surfaces failure; it does not silently evict existing evidence.
+
+Slice 3 - Windows service lifecycle and operational health
+
+- Implemented: native SCM dispatcher integration, `AegisShield` service name,
+  start/running/stopped status reports, stop/shutdown control, and orderly
+  sensor/spool shutdown.
+- Service installation and restart-on-failure policy are configured by an
+  administrator; there is no installer. The default spool key is protected to
+  the service account's DPAPI context.
+- Remaining: install/run/recovery tests on supported Windows editions from an
+  elevated service context, privilege/ACL review, and event-source health
+  validation with real Security audit events.
+- Do not report successful sensor startup when ETW session creation fails.
+
+Slice 4 - File/ransomware telemetry
+
+- The initial scoped native file watcher is implemented using platform file
+  notification APIs. It reports metadata, samples at most 64 KiB in memory
+  for entropy, calculates coarse root-wide mutation velocity, and marks
+  explicitly configured canaries. It does not identify the writer PID and is
+  not equivalent to a kernel Minifilter.
+- Remaining: process attribution, high-fidelity velocity windows, robust
+  event-loss recovery, and canary lifecycle validation.
+- Implement a live file source only after a Minifilter design and OS safety
+  review. Unit-test thresholds, privacy, backpressure, and false-positive
+  controls.
+- Evaluate canary-triggered VSS/CoW state preservation as a separate
+  policy-controlled recovery milestone; do not perform implicit rollback.
+- Do not read arbitrary user document content.
+
+Slice 5 - Network, registry, and authentication telemetry
+
+- Implemented partial source-to-UEM paths: selected kernel TCP/UDP events,
+  selected DNS query events, registry persistence key operations, and Security
+  Event Log logon/logoff/privilege event IDs. Network/registry sources use ETW;
+  authentication uses a bounded nonblocking Security-channel subscription.
+- Registry payloads include the key path and operation only, never registry
+  values. Authentication parsing accepts only account/domain, logon ID, source
+  IP, and process ID fields from an explicit allowlist.
+- Current known gaps: only UDP IPv4 is handled; TCP direction may be unknown;
+  no DNS/gateway inventory; registry coverage is a selected key allowlist;
+  Security audit-policy gaps are not detected; token manipulation is not
+  observed; elevated live validation is pending.
+- Startup permission errors, provider errors, queue drops, and decode failures
+  have explicit error/status paths and counters.
+
+Slice 6 - Incident investigation and HITL
+
+- Correlate related evidence into durable cases; explain why a rule fired.
+- Add authenticated operator identity, approval/rejection, policy checks,
+  auditability, an authenticated Shield operator interface, and safe reversible
+  response proposals.
+- Do not allow a caller-supplied nonempty name to stand in for authentication.
+
+Slice 7 - Slow Path and cloud integration
+
+- Add production gRPC/TLS configuration and persistent offline flush behavior.
+- Connect real Kafka/ClickHouse adapters only when credentials, schemas,
+  durability, retry, and observability are tested. Keep mocks for local tests.
+
+Slice 8 - Later platforms and behavioral analytics
+
+- Add Linux eBPF and macOS Endpoint Security adapters after Windows coverage
+  and operational requirements are stable.
+- Add behavioral graph/ATT&CK mapping and LLM-assisted summaries in the
+  asynchronous backend. LLM output is advisory and never directly authorizes
+  endpoint response.
+
+The six baseline inventory groups remain supported and are validated against
+their provider contracts and privilege/error handling alongside these slices.
+Do not move snapshot inventory work into the real-time event callback.
+
+8. FIRST SLICE ACCEPTANCE CRITERIA
+
+The first slice is done only when all are true:
+
+- A real Windows ETW process event is normalized to a valid
+  CONTINUOUS_TELEMETRY UEM event and evaluated by the configured FastPath.
+- A matching suspicious parent/child rule yields a typed alert with the
+  original event ID and evidence reference.
+- The same event is durably persisted regardless of severity, with secrets
+  redacted before persistence.
+- Persistence failure is returned/reported; no success-shaped result or
+  silent drop is allowed.
+- Queue saturation, ETW-reported event loss, decoding failures, and
+  persistence failures are observable and never reported as successful
+  processing.
+- Tests cover UEM serialization, matching/non-matching lineage, secret
+  redaction, storage failure, shutdown, and an elevated live ETW smoke test.
+- The live ETW smoke test passes on supported Windows versions with required
+  privileges. No claim is made that an alert blocks an OS operation.
+
+9. QUALITY, SECURITY, AND RELEASE GATES
+
+For each vertical slice:
+- Add only focused tests that fail before the change and cover required edge
+  cases. Keep test sources clearly marked as mock or live OS integration.
+- Run gofmt, focused Go tests, go test ./..., go vet ./..., and Go build checks
+  for Go changes. Run cargo fmt, cargo test, clippy, and release builds for
+  Rust changes. Use elevated Windows CI for live ETW source changes.
+- Review race, queue bounds, cancellation, retry, event-loss, and persistence
+  failure behavior before adding throughput claims.
+- Measure latency distributions under load. The PRD's <1 ms target applies to
+  the deterministic local decision, not source-to-cloud end-to-end delivery.
+  Publish the hardware, event mix, percentile, and test method with any claim.
+- Red-team privacy and secret-redaction tests; verify no forbidden content is
+  persisted or transmitted.
+- Require authenticated transport, secure key handling, retention limits,
+  signed updates, and tamper/health reporting before enterprise deployment.
+- Keep CI required and passing on the exact commit under review. A branch
+  being mergeable is not a test result.
+
+10. NON-GOALS AND HONEST CLAIMS
+
+- "Anything and everything" is not a technically verifiable guarantee. Define
+  supported OS versions, telemetry sources, privilege requirements, event-loss
+  limits, and known blind spots.
+- Polling, mock channels, or inventory snapshots are not continuous kernel
+  telemetry.
+- A FastPath alert is not prevention. Do not claim interception without a
+  supported, tested OS enforcement mechanism.
+- Hash chains alone are not encryption or protection against a privileged
+  local attacker.
+- In-memory backend mocks are not Kafka or ClickHouse production integration.
+- AI/LLM summaries do not replace deterministic evidence or human response
+  authority.
+
+11. WORKING RULES
+
+- Deliver one vertical slice per change; avoid broad rewrites and unrelated
+  cleanup.
+- Keep the existing Python PR branch untouched as a read-only comparison.
+- Do not merge PR #1 as the implementation base.
+- Preserve user data and unrelated working-tree files. Inspect status before
+  switching branches or applying changes.
+- Update this plan only for verified decisions; do not use it to hide
+  unimplemented requirements.
